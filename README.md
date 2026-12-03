@@ -1,46 +1,95 @@
 # T3 OOH — Backend
 
-API REST e servidor WebSocket da **Plataforma T3 OOH**: painéis de mídia OOH, pedidos/orçamentos, CRM comercial, conteúdo institucional e autenticação.
+API REST e WebSocket da **plataforma T3 LED** (T3 OOH e T3 Solution): painéis, orçamentos e pedidos, CRM,
+chat, reuniões, relatórios, auditoria, conteúdo do site, autenticação e o balão de dúvidas (IA T3).
+É a API de produção em **https://api.t3led.com.br**, usada pelo site ([Frontend](https://github.com/T3OOH/Frontend))
+e pelo app desktop ([AppT3](https://github.com/T3OOH/AppT3)).
+
+Documentação de todas as rotas: **https://docs.t3led.com.br** ([ApiDocs](https://github.com/T3OOH/ApiDocs)).
+O [BackendJS](https://github.com/T3OOH/BackendJS) é a mesma API em NestJS + Rust, ainda não publicado: rota nova
+muda nos dois e no ApiDocs.
+
+## Arquitetura em produção
+
+```mermaid
+flowchart LR
+    FE[Site<br/>t3led.com.br] --> PX
+    APP[T3 Gestor] --> PX
+    PX[Proxy central<br/>Caddy · HTTPS] -- "/" --> API[t3led-api<br/>este repositório]
+    PX -- "/storage/v1" --> ST[t3led-storage<br/>Storage do Supabase]
+    API --> DB[(t3led-db<br/>Postgres 17)]
+    API --> ST
+    ST --> IMG[imgproxy<br/>miniaturas]
+    ST --> DB
+```
+
+Desde 2026-11-19 tudo roda na VPS da FBR.Dev, no projeto **T3Led** (`/opt/t3led`, Docker Compose):
+
+| Serviço | O que é |
+| --- | --- |
+| `t3led-api` | Esta API (Node 22), em `127.0.0.1:8011` |
+| `t3led-db` | Postgres 17 (imagem do Supabase), sem porta pública |
+| `t3led-storage` + `t3led-imgproxy` | Storage do Supabase *self-hosted* (bucket `panels`) e miniaturas `/render/image` |
+| `t3led-studio` | Painel do banco, só por painel.fbrdev.com.br (login + 2FA) |
+
+O proxy publica `api.t3led.com.br` (DNS `A` → VPS): `/storage/v1` vai para o Storage, o resto para a API.
+A infraestrutura é versionada em `FBR-Dev-Technology/Backend`, pasta `infra/t3led`. Os segredos ficam em
+`/opt/t3led/api.env` na VPS (nunca no repositório). O Supabase cloud e o Render não são mais usados.
 
 ## Stack
 
-- **Node.js** + **Express 5** (TypeScript)
-- **Prisma 7** com adapter `pg` → **PostgreSQL** (Supabase)
-- **Supabase Storage** para imagens e documentos
-- **Socket.IO** para o chat do CRM
-- **JWT** (HS256, 1h) · **bcryptjs** · **Zod** · **Helmet** · **express-rate-limit**
-- **Resend** (e-mail de recuperação de senha) · **Google reCAPTCHA v2** (login/cadastro)
+- **Node.js 22** + **Express 5** (TypeScript)
+- **Prisma 7** com adapter `pg` → **PostgreSQL 17**
+- **Storage do Supabase** (API compatível, rodando na VPS) para fotos e documentos; **sharp** para imagens
+- **Socket.IO** para o chat do CRM e a sinalização das reuniões (WebRTC)
+- **JWT** (acesso de 15 min + refresh token por sessão) · **bcrypt** · **Zod** · **Helmet** · **express-rate-limit**
+- **Resend** (e-mails), **Google** (login e reCAPTCHA v2), **API da Hostinger** (caixas `@t3led.com.br`),
+  **Claude** (`@anthropic-ai/sdk`, perguntas livres da IA T3)
 
-## Requisitos
+## Rodando localmente
 
-- Node.js 20+
-- Banco PostgreSQL (recomendado: projeto Supabase) e um bucket no Supabase Storage
-
-## Configuração
+O jeito mais simples é o [Ambiente](https://github.com/T3OOH/Ambiente) (Docker com banco e dados de exemplo).
+Para rodar este repositório direto, com Node 22 (`.nvmrc`) e um Postgres local:
 
 ```bash
-npm install
-cp .env.example .env   # preencha as variáveis
+npm ci
+cp .env.example .env   # preencha (banco local: DATABASE_SSL=false)
 npx prisma generate
 npx prisma migrate deploy
 npm run dev            # http://localhost:3333
 ```
 
+> Não aponte o `.env` para o banco de produção. O Postgres da VPS não tem porta pública.
+
 ### Variáveis de ambiente
+
+Validadas em `src/config/env.ts` (a API não sobe com valor inválido).
 
 | Variável | Obrigatória | Descrição |
 | --- | --- | --- |
 | `NODE_ENV` | não | `development` \| `test` \| `production` |
 | `PORT` | não | Porta HTTP (padrão `3333`) |
-| `FRONTEND_URL` | não | URL do frontend (CORS, links de e-mail) |
-| `DATABASE_URL` | sim | String de conexão PostgreSQL (pooler) |
-| `DIRECT_URL` | migrations | Conexão direta, usada pelo Prisma Migrate |
+| `DATABASE_URL` | sim | Conexão PostgreSQL |
+| `DIRECT_URL` | migrações | Conexão usada pelo Prisma Migrate |
+| `DATABASE_SSL` | não | `false` para banco local ou na mesma rede (padrão `true`) |
+| `DATABASE_POOL_MAX` | não | Conexões simultâneas com o banco (padrão 20) |
 | `JWT_SECRET` | sim | Mínimo de 32 caracteres aleatórios |
-| `SUPABASE_URL` | sim | URL do projeto Supabase |
-| `SUPABASE_SERVICE_ROLE_KEY` | sim | Service role key (**somente no backend**) |
+| `FRONTEND_URL` | não | Site (CORS e links dos e-mails); em produção `https://t3led.com.br` |
+| `CORS_ORIGINS` | não | Origens extras, separadas por vírgula |
+| `SUPABASE_URL` | sim | Endereço do Storage (em produção `https://api.t3led.com.br`) |
+| `SUPABASE_SERVICE_ROLE_KEY` | sim | Chave de serviço do Storage (**só no backend**) |
 | `SUPABASE_BUCKET` | não | Bucket de uploads (padrão `panels`) |
-| `RESEND_API_KEY` | e-mail | Envio do e-mail de recuperação de senha |
-| `RECAPTCHA_SECRET_KEY` | sim | Validação do reCAPTCHA no login e cadastro |
+| `RECAPTCHA_SECRET_KEY` | sim | reCAPTCHA do login e do cadastro |
+| `GOOGLE_CLIENT_ID` | não | Login com Google (sem ele, fica desligado) |
+| `RESEND_API_KEY` / `RESEND_FROM` | e-mail | Envio de e-mails (sem a chave, nenhum e-mail sai) |
+| `GITHUB_TOKEN` | não | Releases do app desktop (repositório privado) e registro de commits na auditoria |
+| `DESKTOP_REPOSITORY` | não | Repositório das releases do T3 Gestor (padrão `T3OOH/AppT3`) |
+| `LAUNCHER_DOWNLOAD_PASSWORD` / `LAUNCHER_RELEASE_TAG` | não | Download do T3 Launcher pelo site |
+| `AUDIT_REPOSITORIES` | não | Repositórios mostrados no registro de auditoria |
+| `MEETING_ICE_SERVERS` | não | Servidores STUN/TURN das reuniões, em JSON |
+| `HOSTINGER_API_TOKEN` / `HOSTINGER_MAIL_ORDER_ID` / `MAIL_DOMAIN` | não | Criação das caixas `@t3led.com.br` |
+| `ANTHROPIC_API_KEY` | não | IA T3; sem ela, o balão usa só respostas prontas e encaminhamento |
+| `SUPORTE_TECNICO_EMAIL` | não | Destino dos pedidos técnicos do balão (sem ele, os administradores) |
 
 ### Criar o primeiro administrador
 
@@ -48,85 +97,43 @@ npm run dev            # http://localhost:3333
 ADMIN_NAME="Seu Nome" ADMIN_EMAIL="voce@empresa.com" ADMIN_PASSWORD="senha-com-12+caracteres" npm run admin:create
 ```
 
-## Banco de dados (Supabase)
+## Banco de dados
 
-- **Projeto:** `obpzodeqatopkhatqwmk` (região `sa-east-1`).
-- **Conexões:** copie as strings em *Connect → ORMs → Prisma* no dashboard do Supabase.
-  - `DATABASE_URL`: pooler em modo transaction (porta 6543), usado pela aplicação.
-  - `DIRECT_URL`: conexão de sessão (porta 5432), usada pelo Prisma Migrate.
-- **Segurança:** RLS ligado em todas as tabelas, sem políticas, então a API pública do Supabase não lê nada. O backend acessa como `postgres` (Prisma) e `service_role` (Storage), que ignoram RLS. **Não** use a chave `anon` para ler tabelas.
-- **Storage:** bucket público `panels`, limitado a 5 MB e aos tipos JPG, PNG, WebP, PDF e DOC/DOCX.
-- **Migrações:** `0_init` é a linha de base do schema existente. Toda mudança no `schema.prisma` vira uma migração nova:
+- **Migrações** em `prisma/migrations` (`0_init` é a linha de base). Toda mudança no `schema.prisma` vira uma
+  migração nova: `npx prisma migrate dev --name descricao-da-mudanca`.
+- **Em produção o deploy não roda migração.** Aplique a migração no T3Led (pelo container `t3led-api` na VPS ou
+  pelo SQL do painel) **antes** de publicar o código que usa a coluna nova.
+- **Auditoria:** gatilhos no banco gravam em `audit_logs` quem mudou o quê, inclusive alterações feitas direto no
+  banco; a API se identifica com `application_name` `t3-api`.
+- **Segurança:** RLS ligado nas tabelas, sem políticas: só a API (usuário `postgres`) e o Storage (chave de
+  serviço) acessam os dados.
+- **Storage:** bucket público `panels` (fotos dos painéis e anexos), limite de 5 MB por arquivo na API.
+- **Retenção (LGPD):** rotina diária em `services/retencao.service.ts` apaga ou anonimiza dados vencidos.
+- **Diagnóstico:** `npm run db:check` testa banco, Storage, migrações e integrações.
 
-  ```bash
-  npx prisma migrate dev --name descricao-da-mudanca   # em desenvolvimento
-  npm run db:migrate                                   # em produção (prisma migrate deploy)
-  ```
+Modelos: `User` · `UserSession` · `SecurityEvent` · `Company` · `Panel` · `Category` · `Order`/`OrderItem` ·
+`CrmClient` · `CrmDeal`/`CrmDealItem`/`CrmDealEvent` · `CrmMessage` · `CrmActivity` · `CrmNote` · `CrmCoupon` ·
+`AgendaTask` · `Meeting`/`MeetingParticipant`/`MeetingMessage` · `Banner` · `SolutionPortfolio` · `Institutional` ·
+`Contact` · `SystemSetting` · `AnalyticsEvent` · `AuditLog`.
 
-- **Diagnóstico:** `npm run db:check` testa o banco, o Storage, as migrações e as integrações.
+Perfis (`Role`): `ADMIN`, `MANAGER` (gestão), `COMERCIAL` (equipe), `USER` e `COMPANY` (clientes do site).
 
-## Scripts
+## Rotas
 
-| Script | Descrição |
+Lista completa, com exemplos, em **https://docs.t3led.com.br**. Resumo por área:
+
+| Área | Prefixos |
 | --- | --- |
-| `npm run dev` | Servidor em modo watch (`tsx`) |
-| `npm run build` | Compila para `dist/` |
-| `npm start` | Executa a build (`dist/src/server.js`) |
-| `npm run prisma:generate` | Gera o Prisma Client |
-| `npm run prisma:validate` | Valida o `schema.prisma` |
-| `npm run admin:create` | Cria um usuário `ADMIN` |
-| `npm run db:check` | Diagnóstico de banco, Storage e migrações |
-| `npm run db:migrate` | Aplica migrações pendentes (`prisma migrate deploy`) |
-| `npm run db:status` | Mostra o estado das migrações |
+| Saúde | `GET /health` (devolve o commit publicado) |
+| Contas e sessões | `/auth` (login, Google, refresh, recuperação de senha, "Não fui eu") · `/profile` (dados, sessões, exportar e excluir conta) |
+| Site público | `/panels` · `/pricing` · `/banners` · `/solution` · `/institutional` · `/contacts` · `/localidades` (IBGE e links do Google Maps) · `/assistente` (IA T3) · `/analytics/events` |
+| Pedidos e CRM | `/crm/deals/checkout` (checkout do mapa) · `/orders` · `/crm` (clientes, negócios, funil, fila, propostas) · `/chat` · `/agenda` · `/coupons` |
+| Gestão | `/users` · `/mail-accounts` · `/reports` (vendas, ocupação, indicadores e SLA) · `/analytics/summary` · `/audit` · `/upload` |
+| Equipe | `/meetings` (reuniões) · `/downloads` (T3 Gestor e T3 Launcher) |
+| IAs | `/mcp` (servidor MCP público, só leitura) |
 
-## Estrutura
-
-```
-src/
-├── app.ts              # Express: helmet, CORS, rate limit, rotas, handler de erros
-├── server.ts           # HTTP + WebSocket + shutdown gracioso
-├── websocket.ts        # Socket.IO (chat do CRM)
-├── config/env.ts       # Validação das variáveis de ambiente (Zod)
-├── controllers/        # Regras por recurso
-├── routes/             # Definição das rotas
-├── services/ repositories/  # Camadas de painel e usuário
-├── middlewares/        # authMiddleware, requireRoles, upload (multer)
-├── validators/         # Schemas Zod
-├── database/           # Prisma e cliente Supabase
-└── scripts/            # create-admin, seed
-prisma/
-├── schema.prisma
-└── migrations/
-```
-
-## Endpoints
-
-Autenticação via header `Authorization: Bearer <token>` (token de acesso de 15 min, renovado com o refresh token da sessão). Sessões, alerta de aparelho novo, "Não fui eu" e resposta a incidentes: **[docs/SEGURANCA.md](docs/SEGURANCA.md)**.
-
-| Recurso | Método e rota | Acesso |
-| --- | --- | --- |
-| Saúde | `GET /health` | público |
-| Auth | `POST /auth/register` · `POST /auth/login` | público (reCAPTCHA) |
-| | `POST /auth/google` · `POST /auth/refresh` · `POST /auth/logout` · `POST /auth/report-access` | público |
-| | `POST /auth/forgot-password` · `POST /auth/reset-password` | público |
-| Painéis | `GET /panels` · `GET /panels/markers` · `GET /panels/:id` | público |
-| | `POST /panels` · `PUT /panels/:id` · `DELETE /panels/:id` | ADMIN, MANAGER |
-| Upload | `POST /upload?folderId=<pasta>` (multipart `file`) | autenticado |
-| Contato | `POST /contacts` | público |
-| Banners | `GET /banners` | público |
-| | `GET /banners/all` · `POST /banners` · `DELETE /banners/:id` | autenticado |
-| Portfólio Solution | `GET /solution/portfolio` · `POST` · `DELETE /:id` | público / gestão |
-| Institucional | `GET /institutional` · `PUT /institutional` | público / autenticado |
-| Perfil | `GET /profile` · `PUT /profile` · `GET /profile/orders` · `PUT /profile/preferences` | autenticado |
-| Segurança | `GET /profile/security` · `DELETE /profile/sessions/:id` · `POST /profile/sessions/revoke-others` · `PUT /profile/password` | autenticado |
-| Tráfego | `POST /analytics/events` / `GET /analytics/summary` | público / gestão |
-| Usuários | `GET /users` · `PATCH /users/:id/role` | gestão |
-| Pedidos | `GET /orders` · `POST /orders` · `PATCH /orders/:id` | gestão |
-| CRM | `POST /crm/deals/checkout` | público (checkout do mapa) |
-| | `GET /crm/metrics` · `/crm/clients` (CRUD) · `/crm/deals` (CRUD, `stage`, `status`, `claim`, `global`, `messages`) | equipe |
-| Chat | `GET /chat/contacts` · `GET /chat/:clientId/messages` | equipe |
-| Agenda | `GET /agenda` · `POST /agenda` · `PATCH /agenda/:id/toggle` | equipe |
-| Cupons | `GET /coupons` · `POST /coupons` · `DELETE /coupons/:id` | equipe |
+Autenticação: `Authorization: Bearer <token>`. Sessões, alerta de aparelho novo, "Não fui eu" e resposta a
+incidentes: **[docs/SEGURANCA.md](docs/SEGURANCA.md)**.
 
 ### WebSocket (Socket.IO)
 
@@ -137,14 +144,49 @@ Autenticação via header `Authorization: Bearer <token>` (token de acesso de 15
 | `receive_message` | servidor → sala | mensagem salva |
 | `update_sidebar` | servidor → todos | última mensagem |
 
-## Modelo de dados (resumo)
+A sinalização das reuniões (WebRTC) está em `src/meetings.socket.ts`.
 
-`User` · `Company` · `Panel` · `Category` · `Order`/`OrderItem` · `CrmClient` · `CrmDeal`/`CrmDealItem` · `CrmMessage` · `CrmActivity` · `CrmNote` · `CrmCoupon` · `AgendaTask` · `Banner` · `SolutionPortfolio` · `Institutional` · `Contact` · `SystemSetting` · `AnalyticsEvent`.
+## Scripts
 
-Perfis (`Role`): `ADMIN`, `MANAGER`, `COMERCIAL`, `USER`, `COMPANY`.
+| Script | Descrição |
+| --- | --- |
+| `npm run dev` | Servidor em modo watch (`tsx`) |
+| `npm run typecheck` | Checagem de tipos |
+| `npm run build` | Compila para `dist/` |
+| `npm start` | Executa a build (`dist/src/server.js`) |
+| `npm run prisma:generate` / `prisma:validate` | Prisma Client / validação do schema |
+| `npm run admin:create` | Cria um usuário `ADMIN` |
+| `npm run db:check` | Diagnóstico de banco, Storage e migrações |
+| `npm run db:migrate` / `db:status` | Aplica / mostra as migrações |
 
-## Deploy
+## Estrutura
 
-1. `npm ci && npx prisma generate && npm run build`
-2. `npx prisma migrate deploy`
-3. `npm start` com as variáveis de ambiente de produção (`NODE_ENV=production`, `FRONTEND_URL` com o domínio real).
+```
+src/
+├── app.ts               # Express: helmet, CORS, limites, rotas, handler de erros
+├── server.ts            # HTTP + WebSocket + rotinas (retenção diária) + desligamento gracioso
+├── websocket.ts         # Socket.IO (chat do CRM)
+├── meetings.socket.ts   # Sinalização das reuniões
+├── config/env.ts        # Validação das variáveis de ambiente (Zod)
+├── routes/ controllers/ # Rotas e regras por recurso
+├── services/            # Sessões, e-mail, relatórios, indicadores, reuniões, retenção, IA T3…
+├── repositories/        # Acesso a dados de painéis e usuários
+├── lib/                 # Localidades (IBGE), Google Maps, cache, assistente…
+├── middlewares/         # Autenticação, perfis, upload
+├── validators/          # Schemas Zod
+├── database/ storage/   # Prisma e cliente do Storage
+└── scripts/             # create-admin, check-connection, seed
+prisma/
+├── schema.prisma
+└── migrations/
+```
+
+## Publicação
+
+1. PR com o CI verde (typecheck e build) e *squash merge* na `main`.
+2. **O merge não publica sozinho.** Rode, de um clone do `FBR-Dev-Technology/Backend`:
+   `sh infra/t3led/deploy-api.sh <clone deste repositório>`. O script envia o código (`git archive`, sem `.env`),
+   constrói a imagem na VPS e recria só o container `t3led-api`.
+3. O workflow **Produção** confere se `/health` responde o commit novo.
+
+Migração de banco: aplique antes do passo 2 (ver [Banco de dados](#banco-de-dados)).
