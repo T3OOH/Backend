@@ -90,6 +90,8 @@ const allowedOrigins = new Set(
         'https://www.t3led.com.br',
         'https://t3ooh.com',
         'https://www.t3ooh.com',
+        // Botão "Testar" da documentação (docs.t3led.com.br): chama a API com o token que a pessoa colar
+        'https://docs.t3led.com.br',
         ...(env.CORS_ORIGINS?.split(',') ?? []),
         ...(env.NODE_ENV !== 'production' ? ['http://localhost:3000', 'http://localhost:5173'] : []),
     ]
