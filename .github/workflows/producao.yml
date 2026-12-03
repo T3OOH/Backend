@@ -1,6 +1,7 @@
 name: Produção
 
-# Depois do merge na main o Render publica sozinho; aqui só conferimos se o deploy novo subiu.
+# A main não publica sozinha: depois do merge rode infra/t3led/deploy-api.sh (FBR-Dev-Technology/Backend).
+# Aqui conferimos se o /health da VPS responde o commit novo.
 on:
   push:
     branches: [main]
