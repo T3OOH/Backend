@@ -470,6 +470,7 @@ enum Role {
   COMERCIAL
   USER
   COMPANY
+  MARKETING // Agência de tráfego: só o painel de Marketing (sem dados pessoais de clientes)
 }
 
 enum PanelStatus {

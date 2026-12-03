@@ -1,13 +1,17 @@
 import { Router } from 'express';
 import { analyticsController } from '../controllers/analytics.controller';
-import { authMiddleware, MANAGEMENT_ROLES, requireRoles } from '../middlewares/auth.middleware';
+import { authMiddleware, MANAGEMENT_ROLES, MARKETING_ROLES, requireRoles } from '../middlewares/auth.middleware';
 
 const analyticsRoutes = Router();
 
-// Público: o site registra visitas anônimas
+// Público: o site registra visitas anônimas e lê qual contêiner do Google Tag Manager carregar
 analyticsRoutes.post('/events', analyticsController.track);
+analyticsRoutes.get('/tags', analyticsController.getTags);
 
-// Gestão: painel de tráfego e origem dos leads
-analyticsRoutes.get('/summary', authMiddleware, requireRoles(...MANAGEMENT_ROLES), analyticsController.summary);
+// Gestão e Marketing: painel de tráfego e origem dos leads (o cargo MARKETING não recebe dados pessoais)
+analyticsRoutes.get('/summary', authMiddleware, requireRoles(...MARKETING_ROLES), analyticsController.summary);
+
+// Só a gestão troca o contêiner: ele roda código em todas as páginas públicas do site
+analyticsRoutes.put('/tags', authMiddleware, requireRoles(...MANAGEMENT_ROLES), analyticsController.updateTags);
 
 export { analyticsRoutes };
