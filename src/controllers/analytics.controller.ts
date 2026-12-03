@@ -30,6 +30,21 @@ const LEAD_LABEL: Record<LeadKind, string> = {
     SIGNUP: 'Cadastro',
 };
 
+/** Contêiner do Google Tag Manager usado pela agência de tráfego (configuração do sistema). */
+const TAGS_KEY = 'marketing.tags';
+const tagsSchema = z.object({
+    gtmId: z.string().trim().toUpperCase().regex(/^GTM-[A-Z0-9]{4,12}$/, 'Use o ID do contêiner, no formato GTM-XXXXXXX.').nullable(),
+});
+type Tags = z.infer<typeof tagsSchema>;
+
+function readTags(value?: string | null): Tags {
+    try {
+        const parsed = tagsSchema.safeParse(JSON.parse(value ?? 'null'));
+        if (parsed.success) return parsed.data;
+    } catch { /* configuração ausente ou inválida */ }
+    return { gtmId: null };
+}
+
 const asTouch = (value: Prisma.JsonValue | null): Touch | null =>
     value && typeof value === 'object' && !Array.isArray(value) ? (value as Touch) : null;
 
@@ -65,8 +80,28 @@ export const analyticsController = {
         return res.status(204).end();
     },
 
-    /** Painel de tráfego da gestão: visitas, origens, páginas e leads com origem. */
+    /** Público: contêiner do Google Tag Manager que o site carrega depois do consentimento. */
+    async getTags(_req: Request, res: Response) {
+        const setting = await prisma.systemSetting.findUnique({ where: { key: TAGS_KEY } });
+        res.set('Cache-Control', 'public, max-age=300');
+        return res.json(readTags(setting?.value));
+    },
+
+    /** Gestão: define (ou remove, com null) o contêiner do Google Tag Manager. */
+    async updateTags(req: Request, res: Response) {
+        const parsed = tagsSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Configuração inválida.' });
+        const value = JSON.stringify(parsed.data);
+        await prisma.systemSetting.upsert({ where: { key: TAGS_KEY }, update: { value }, create: { key: TAGS_KEY, value, group: 'marketing' } });
+        return res.json(parsed.data);
+    },
+
+    /**
+     * Painel de tráfego: visitas, origens, páginas e leads com origem.
+     * O cargo MARKETING (agência) recebe os leads sem nome, e-mail e empresa (LGPD: só o necessário).
+     */
     async summary(req: Request, res: Response) {
+        const semDadosPessoais = req.user?.role === Role.MARKETING;
         const days = Math.min(365, Math.max(1, Number(req.query.days) || 30));
         const since = new Date(Date.now() - days * 24 * 3600 * 1000);
 
@@ -191,9 +226,9 @@ export const analyticsController = {
                 id: l.id,
                 kind: l.kind,
                 kindLabel: LEAD_LABEL[l.kind],
-                name: l.name,
-                email: l.email,
-                company: l.company,
+                name: semDadosPessoais ? null : l.name,
+                email: semDadosPessoais ? null : l.email,
+                company: semDadosPessoais ? null : l.company,
                 value: l.value,
                 createdAt: l.createdAt,
                 source: sourceOf(l),

@@ -76,5 +76,8 @@ export function requireRoles(...roles: Role[]) {
 /** Perfis com acesso ao dashboard administrativo. */
 export const MANAGEMENT_ROLES: Role[] = [Role.ADMIN, Role.MANAGER];
 
+/** Perfis com acesso ao painel de Marketing (tráfego e tags). MARKETING é a agência de tráfego: sem dados pessoais. */
+export const MARKETING_ROLES: Role[] = [Role.ADMIN, Role.MANAGER, Role.MARKETING];
+
 /** Perfis da equipe interna (dashboard + CRM). */
 export const STAFF_ROLES: Role[] = [Role.ADMIN, Role.MANAGER, Role.COMERCIAL];
