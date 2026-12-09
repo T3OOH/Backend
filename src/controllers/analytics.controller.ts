@@ -6,7 +6,7 @@ import { prisma } from '../database/prisma';
 const BOT_UA = /bot|crawl|spider|slurp|preview|headless|lighthouse|pagespeed|monitor|curl|wget|python|axios/i;
 
 const eventSchema = z.object({
-    type: z.enum(['pageview', 'whatsapp_click']),
+    type: z.enum(['pageview', 'whatsapp_click', 'phone_click', 'email_click']),
     path: z.string().trim().max(300),
     sessionId: z.string().trim().min(8).max(64),
     source: z.string().trim().max(80).optional().nullable(),
@@ -20,10 +20,21 @@ const eventSchema = z.object({
 });
 
 type Touch = { source?: string | null; medium?: string | null; campaign?: string | null; landingPage?: string | null; referrer?: string | null };
-type LeadKind = 'CONTACT' | 'QUOTE' | 'SOLUTION' | 'ORDER' | 'SIGNUP';
+type LeadKind = 'CONTACT' | 'CHAT' | 'QUOTE' | 'SOLUTION' | 'ORDER' | 'SIGNUP';
+/** Interações sem identificação (cliques gravados em analytics_events): entram só na planilha de leads. */
+type InteractionKind = 'WHATSAPP' | 'PHONE' | 'EMAIL';
+const INTERACTION: Record<string, { kind: InteractionKind; label: string }> = {
+    whatsapp_click: { kind: 'WHATSAPP', label: 'Clique no WhatsApp' },
+    phone_click: { kind: 'PHONE', label: 'Clique no telefone' },
+    email_click: { kind: 'EMAIL', label: 'Clique no e-mail' },
+};
+/** Contatos e negócios abertos pelo chat do site começam com estes textos (ver assistente.service). */
+const CHAT_ORIGIN = 'IA T3';
+const CHAT_DEAL_TITLE = 'Dúvida no site (';
 
 const LEAD_LABEL: Record<LeadKind, string> = {
     CONTACT: 'Contato',
+    CHAT: 'Conversa com a IA T3',
     QUOTE: 'Orçamento pelo mapa',
     SOLUTION: 'Orçamento T3 Solution',
     ORDER: 'Pedido pelo catálogo',
@@ -53,7 +64,7 @@ async function collectLeads(since: Date) {
     const [contacts, quotes, orders, signups] = await Promise.all([
         prisma.contact.findMany({
             where: { createdAt: { gte: since } },
-            select: { id: true, name: true, email: true, phone: true, company: true, message: true, status: true, createdAt: true, attribution: true },
+            select: { id: true, name: true, email: true, phone: true, company: true, message: true, status: true, origin: true, createdAt: true, attribution: true },
         }),
         prisma.crmDeal.findMany({
             where: { createdAt: { gte: since }, OR: [{ attribution: { not: Prisma.DbNull } }, { title: { startsWith: 'Cotação via' } }] },
@@ -73,12 +84,23 @@ async function collectLeads(since: Date) {
         city: string | null; message: string | null; status: string | null; createdAt: Date; value: number | null; attribution: Touch | null;
     };
     const leads: Lead[] = [
-        ...contacts.map((c) => ({ id: c.id, kind: 'CONTACT' as LeadKind, name: c.name, email: c.email, phone: c.phone, company: c.company, city: null, message: c.message, status: c.status, createdAt: c.createdAt, value: null, attribution: asTouch(c.attribution) })),
-        ...quotes.map((d) => ({ id: d.id, kind: (d.line === 'SOLUTION' ? 'SOLUTION' : 'QUOTE') as LeadKind, name: d.client.name, email: d.client.email, phone: d.client.phone, company: d.client.company, city: [d.client.city, d.client.state].filter(Boolean).join(' - ') || null, message: d.title, status: null, createdAt: d.createdAt, value: d.expectedValue, attribution: asTouch(d.attribution) })),
+        ...contacts.map((c) => ({ id: c.id, kind: (c.origin?.startsWith(CHAT_ORIGIN) ? 'CHAT' : 'CONTACT') as LeadKind, name: c.name, email: c.email, phone: c.phone, company: c.company, city: null, message: c.message, status: c.status, createdAt: c.createdAt, value: null, attribution: asTouch(c.attribution) })),
+        ...quotes.map((d) => ({ id: d.id, kind: (d.title.startsWith(CHAT_DEAL_TITLE) ? 'CHAT' : d.line === 'SOLUTION' ? 'SOLUTION' : 'QUOTE') as LeadKind, name: d.client.name, email: d.client.email, phone: d.client.phone, company: d.client.company, city: [d.client.city, d.client.state].filter(Boolean).join(' - ') || null, message: d.title, status: null, createdAt: d.createdAt, value: d.expectedValue, attribution: asTouch(d.attribution) })),
         ...orders.map((o) => ({ id: o.id, kind: 'ORDER' as LeadKind, name: o.user.name, email: o.user.email, phone: o.user.phone, company: o.user.companyName, city: null, message: null, status: o.status, createdAt: o.createdAt, value: o.totalValue, attribution: asTouch(o.attribution) })),
         ...signups.map((u) => ({ id: u.id, kind: 'SIGNUP' as LeadKind, name: u.name, email: u.email, phone: u.phone, company: u.companyName, city: null, message: null, status: null, createdAt: u.createdAt, value: null, attribution: asTouch(u.attribution) })),
     ];
     return leads.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+}
+
+/** Cliques no WhatsApp, telefone e e-mail do site (anônimos: sem nome nem IP), mais novos primeiro. */
+async function collectInteractions(since: Date) {
+    const events = await prisma.analyticsEvent.findMany({
+        where: { createdAt: { gte: since }, eventType: { in: Object.keys(INTERACTION) } },
+        select: { id: true, eventType: true, path: true, sessionId: true, source: true, medium: true, campaign: true, landingPage: true, deviceModel: true, createdAt: true },
+        orderBy: { createdAt: 'desc' },
+        take: 5000,
+    });
+    return events.map((e) => ({ ...e, ...INTERACTION[e.eventType] }));
 }
 
 /** Dia no fuso de Goiânia (AAAA-MM-DD). */
@@ -248,21 +270,21 @@ export const analyticsController = {
         });
     },
     /**
-     * Gestão: planilha de leads com os dados de contato (nome, e-mail, telefone, mensagem) para exportar.
-     * Período em dias (padrão 90, até 3650); sem limite de linhas além de 5000 por consulta.
+     * Gestão: planilha de leads de todas as interações do site, para exportar.
+     * Com contato: formulário, IA T3, orçamentos, pedidos e cadastros (nome, e-mail, telefone, mensagem).
+     * Anônimas: cliques no WhatsApp, telefone e e-mail (página, origem e aparelho; sem dado pessoal).
+     * Período em dias (padrão 90, até 3650); no máximo 5000 linhas de cada grupo.
      */
     async leads(req: Request, res: Response) {
         const days = Math.min(3650, Math.max(1, Number(req.query.days) || 90));
         const since = new Date(Date.now() - days * 24 * 3600 * 1000);
-        const leads = await collectLeads(since);
-        res.set('Cache-Control', 'no-store');
-        return res.json({
-            days,
-            total: leads.length,
-            leads: leads.slice(0, 5000).map((l) => ({
+        const [leads, interactions] = await Promise.all([collectLeads(since), collectInteractions(since)]);
+        const rows = [
+            ...leads.slice(0, 5000).map((l) => ({
                 id: l.id,
-                kind: l.kind,
+                kind: l.kind as LeadKind | InteractionKind,
                 kindLabel: LEAD_LABEL[l.kind],
+                identified: true,
                 name: l.name,
                 email: l.email,
                 phone: l.phone,
@@ -272,11 +294,32 @@ export const analyticsController = {
                 status: l.status,
                 value: l.value,
                 createdAt: l.createdAt,
+                page: l.attribution?.landingPage ?? null,
+                device: null as string | null,
+                visitId: null as string | null,
                 source: l.attribution?.source?.toLowerCase() || 'sem registro',
                 medium: l.attribution?.medium ?? null,
                 campaign: l.attribution?.campaign ?? null,
                 landingPage: l.attribution?.landingPage ?? null,
             })),
-        });
+            ...interactions.map((e) => ({
+                id: e.id,
+                kind: e.kind as LeadKind | InteractionKind,
+                kindLabel: e.label,
+                identified: false,
+                name: null, email: null, phone: null, company: null, city: null, message: null, status: null, value: null,
+                createdAt: e.createdAt,
+                page: e.path,
+                device: e.deviceModel,
+                // Visitas com o mesmo código são a mesma pessoa na mesma aba (aleatório, sem dado pessoal)
+                visitId: e.sessionId ? e.sessionId.slice(0, 8) : null,
+                source: e.source?.toLowerCase() || 'direto',
+                medium: e.medium,
+                campaign: e.campaign,
+                landingPage: e.landingPage,
+            })),
+        ].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+        res.set('Cache-Control', 'no-store');
+        return res.json({ days, total: leads.length + interactions.length, identified: leads.length, interactions: interactions.length, leads: rows });
     },
 };
