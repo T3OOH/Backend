@@ -48,6 +48,39 @@ function readTags(value?: string | null): Tags {
 const asTouch = (value: Prisma.JsonValue | null): Touch | null =>
     value && typeof value === 'object' && !Array.isArray(value) ? (value as Touch) : null;
 
+/** Leads dos quatro canais do site, com a origem gravada no envio (mais novos primeiro). */
+async function collectLeads(since: Date) {
+    const [contacts, quotes, orders, signups] = await Promise.all([
+        prisma.contact.findMany({
+            where: { createdAt: { gte: since } },
+            select: { id: true, name: true, email: true, phone: true, company: true, message: true, status: true, createdAt: true, attribution: true },
+        }),
+        prisma.crmDeal.findMany({
+            where: { createdAt: { gte: since }, OR: [{ attribution: { not: Prisma.DbNull } }, { title: { startsWith: 'Cotação via' } }] },
+            select: { id: true, title: true, createdAt: true, attribution: true, expectedValue: true, line: true, client: { select: { name: true, email: true, phone: true, company: true, city: true, state: true } } },
+        }),
+        prisma.order.findMany({
+            where: { createdAt: { gte: since } },
+            select: { id: true, status: true, createdAt: true, attribution: true, totalValue: true, user: { select: { name: true, email: true, phone: true, companyName: true } } },
+        }),
+        prisma.user.findMany({
+            where: { createdAt: { gte: since }, role: { in: [Role.USER, Role.COMPANY] } },
+            select: { id: true, name: true, email: true, phone: true, companyName: true, createdAt: true, attribution: true },
+        }),
+    ]);
+    type Lead = {
+        id: string; kind: LeadKind; name: string | null; email: string | null; phone: string | null; company: string | null;
+        city: string | null; message: string | null; status: string | null; createdAt: Date; value: number | null; attribution: Touch | null;
+    };
+    const leads: Lead[] = [
+        ...contacts.map((c) => ({ id: c.id, kind: 'CONTACT' as LeadKind, name: c.name, email: c.email, phone: c.phone, company: c.company, city: null, message: c.message, status: c.status, createdAt: c.createdAt, value: null, attribution: asTouch(c.attribution) })),
+        ...quotes.map((d) => ({ id: d.id, kind: (d.line === 'SOLUTION' ? 'SOLUTION' : 'QUOTE') as LeadKind, name: d.client.name, email: d.client.email, phone: d.client.phone, company: d.client.company, city: [d.client.city, d.client.state].filter(Boolean).join(' - ') || null, message: d.title, status: null, createdAt: d.createdAt, value: d.expectedValue, attribution: asTouch(d.attribution) })),
+        ...orders.map((o) => ({ id: o.id, kind: 'ORDER' as LeadKind, name: o.user.name, email: o.user.email, phone: o.user.phone, company: o.user.companyName, city: null, message: null, status: o.status, createdAt: o.createdAt, value: o.totalValue, attribution: asTouch(o.attribution) })),
+        ...signups.map((u) => ({ id: u.id, kind: 'SIGNUP' as LeadKind, name: u.name, email: u.email, phone: u.phone, company: u.companyName, city: null, message: null, status: null, createdAt: u.createdAt, value: null, attribution: asTouch(u.attribution) })),
+    ];
+    return leads.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+}
+
 /** Dia no fuso de Goiânia (AAAA-MM-DD). */
 const dayKey = (date: Date) => new Date(date.getTime() - 3 * 3600 * 1000).toISOString().slice(0, 10);
 const num = (v: unknown) => Number(v ?? 0);
@@ -140,32 +173,7 @@ export const analyticsController = {
                 GROUP BY 1 ORDER BY 2 DESC LIMIT 10`,
         ]);
 
-        // Leads dos quatro canais do site, com a origem gravada no envio
-        const [contacts, quotes, orders, signups] = await Promise.all([
-            prisma.contact.findMany({
-                where: { createdAt: { gte: since } },
-                select: { id: true, name: true, email: true, company: true, createdAt: true, attribution: true },
-            }),
-            prisma.crmDeal.findMany({
-                where: { createdAt: { gte: since }, OR: [{ attribution: { not: Prisma.DbNull } }, { title: { startsWith: 'Cotação via' } }] },
-                select: { id: true, createdAt: true, attribution: true, expectedValue: true, line: true, client: { select: { name: true, email: true, company: true } } },
-            }),
-            prisma.order.findMany({
-                where: { createdAt: { gte: since } },
-                select: { id: true, createdAt: true, attribution: true, totalValue: true, user: { select: { name: true, email: true, companyName: true } } },
-            }),
-            prisma.user.findMany({
-                where: { createdAt: { gte: since }, role: { in: [Role.USER, Role.COMPANY] } },
-                select: { id: true, name: true, email: true, companyName: true, createdAt: true, attribution: true },
-            }),
-        ]);
-
-        const leads = [
-            ...contacts.map((c) => ({ id: c.id, kind: 'CONTACT' as LeadKind, name: c.name, email: c.email, company: c.company, createdAt: c.createdAt, value: null as number | null, attribution: asTouch(c.attribution) })),
-            ...quotes.map((d) => ({ id: d.id, kind: (d.line === 'SOLUTION' ? 'SOLUTION' : 'QUOTE') as LeadKind, name: d.client.name, email: d.client.email, company: d.client.company, createdAt: d.createdAt, value: d.expectedValue, attribution: asTouch(d.attribution) })),
-            ...orders.map((o) => ({ id: o.id, kind: 'ORDER' as LeadKind, name: o.user.name, email: o.user.email, company: o.user.companyName, createdAt: o.createdAt, value: o.totalValue, attribution: asTouch(o.attribution) })),
-            ...signups.map((u) => ({ id: u.id, kind: 'SIGNUP' as LeadKind, name: u.name, email: u.email, company: u.companyName, createdAt: u.createdAt, value: null, attribution: asTouch(u.attribution) })),
-        ].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+        const leads = await collectLeads(since);
 
         // Leads sem origem são de antes do rastreamento (ou de navegador que bloqueou o envio)
         const sourceOf = (l: (typeof leads)[number]) => l.attribution?.source?.toLowerCase() || 'sem registro';
@@ -236,6 +244,38 @@ export const analyticsController = {
                 campaign: l.attribution?.campaign ?? null,
                 landingPage: l.attribution?.landingPage ?? null,
                 referrer: l.attribution?.referrer ?? null,
+            })),
+        });
+    },
+    /**
+     * Gestão: planilha de leads com os dados de contato (nome, e-mail, telefone, mensagem) para exportar.
+     * Período em dias (padrão 90, até 3650); sem limite de linhas além de 5000 por consulta.
+     */
+    async leads(req: Request, res: Response) {
+        const days = Math.min(3650, Math.max(1, Number(req.query.days) || 90));
+        const since = new Date(Date.now() - days * 24 * 3600 * 1000);
+        const leads = await collectLeads(since);
+        res.set('Cache-Control', 'no-store');
+        return res.json({
+            days,
+            total: leads.length,
+            leads: leads.slice(0, 5000).map((l) => ({
+                id: l.id,
+                kind: l.kind,
+                kindLabel: LEAD_LABEL[l.kind],
+                name: l.name,
+                email: l.email,
+                phone: l.phone,
+                company: l.company,
+                city: l.city,
+                message: l.message,
+                status: l.status,
+                value: l.value,
+                createdAt: l.createdAt,
+                source: l.attribution?.source?.toLowerCase() || 'sem registro',
+                medium: l.attribution?.medium ?? null,
+                campaign: l.attribution?.campaign ?? null,
+                landingPage: l.attribution?.landingPage ?? null,
             })),
         });
     },
