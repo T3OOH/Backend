@@ -11,6 +11,9 @@ analyticsRoutes.get('/tags', analyticsController.getTags);
 // Gestão e Marketing: painel de tráfego e origem dos leads (o cargo MARKETING não recebe dados pessoais)
 analyticsRoutes.get('/summary', authMiddleware, requireRoles(...MARKETING_ROLES), analyticsController.summary);
 
+// Gestão: planilha de leads com dados de contato (exportação)
+analyticsRoutes.get('/leads', authMiddleware, requireRoles(...MANAGEMENT_ROLES), analyticsController.leads);
+
 // Só a gestão troca o contêiner: ele roda código em todas as páginas públicas do site
 analyticsRoutes.put('/tags', authMiddleware, requireRoles(...MANAGEMENT_ROLES), analyticsController.updateTags);
 
